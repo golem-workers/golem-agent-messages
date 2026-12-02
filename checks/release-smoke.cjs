@@ -29,7 +29,7 @@ async function main(){
     }
     browser=await chromium.launch({executablePath:process.env.CHROME_BIN||undefined,headless:true});
     const page=await browser.newPage();
-    await page.goto(base+'/login'); await page.locator('[name=password]').fill(password);
+    await page.goto(base+'/login'); await page.locator('#language').selectOption('en'); await page.locator('[name=password]').fill(password);
     await page.getByText('Sign in',{exact:true}).click();
     const a='GAM_API_'+randomUUID(), b='GAM_WEB_'+randomUUID();
     const cmd=x=>'Reply with exactly this marker and do not call any tools: '+x;
