@@ -14,6 +14,9 @@ from journal import register
 from panel import create_app
 
 
+MIN_PASSWORD_LENGTH = 8
+
+
 def backup(source, target):
     # Exclusive creation; neither backup nor restore overwrites an existing DB.
     uri = Path(source).resolve().as_uri()+'?mode=ro'
@@ -90,12 +93,12 @@ def main():
                 if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode & 0o077:
                     p.error('Password file must be a regular file owned by this user with mode 0600 or stricter')
                 password = f.read(1025).rstrip('\r\n')
-            if not 16<=len(password)<=1024 or not password.isprintable():
-                p.error('Expected one printable password (16–1024 characters)')
+            if not MIN_PASSWORD_LENGTH <= len(password) <= 1024 or not password.isprintable():
+                p.error(f'Expected one printable password ({MIN_PASSWORD_LENGTH}–1024 characters)')
         else:
-            password = getpass.getpass('New owner password (16+ characters): ')
-            if len(password)<16 or password!=getpass.getpass('Confirm: '):
-                p.error('Passwords must match and contain at least 16 characters')
+            password = getpass.getpass(f'New owner password ({MIN_PASSWORD_LENGTH}+ characters): ')
+            if len(password) < MIN_PASSWORD_LENGTH or password != getpass.getpass('Confirm: '):
+                p.error(f'Passwords must match and contain at least {MIN_PASSWORD_LENGTH} characters')
         with pw.open('x') as out:
             out.write(generate_password_hash(password))
     elif args.cmd=='backup':
