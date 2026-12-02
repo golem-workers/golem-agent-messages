@@ -1,7 +1,7 @@
 """Both transports persist before acknowledging. Never accept routing metadata."""
-from flask import abort, jsonify, redirect, render_template_string as render, request
+from flask import abort, jsonify, redirect, render_template as render, request
 from inbox import Conflict
-from panel import CSRF, authenticate
+from panel import authenticate
 
 
 def valid(text):
@@ -37,8 +37,7 @@ def register(app,store):
     @app.route('/compose',methods=['GET','POST'])
     def compose():
         if request.method == 'GET':
-            return render('<a href="/">Inbox</a><form method="post">'+CSRF+
-                          '<label>Message <textarea name="text" required></textarea></label><button>Send</button></form>')
+            return render('app.html',view='compose')
         text = request.form.get('text','')
         if not valid(text):
             abort(400)

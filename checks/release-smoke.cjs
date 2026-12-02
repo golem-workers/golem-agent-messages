@@ -45,7 +45,7 @@ async function main(){
     async function waitFor(id,status){
       for(let i=0;i<100;i++){
         await page.goto(base+'/messages/'+id);
-        const now=await page.locator('h1').innerText();
+        const now=await page.locator('[data-status]').getAttribute('data-status');
         if(now===status)return;
         assert(['running','queued'].includes(now),'unexpected status: '+now);
         await sleep(1200);
@@ -54,14 +54,14 @@ async function main(){
     await waitFor(await post('Not an allowed command','negative'),'rejected');
     const id=await post(cmd(a),'api'); assert.equal(await post(cmd(a),'api'),id);
     await waitFor(id,'answered');
-    const first=JSON.parse(await page.locator('pre').last().innerText());
+    const first=await page.locator('[data-result]').evaluate(el=>({text:el.textContent,...el.dataset}));
     assert.equal(first.text.trim(),a); assert.equal(first.session,target); assert(first.run);
     console.log('API answered; negative rejected; duplicate same ID. Run:',first.run);
     await page.goto(base+'/compose');await page.locator('[name=text]').fill(cmd(b));
     await page.getByRole('button',{name:'Send'}).click();
     await page.waitForURL('**/messages/*');const mid=new URL(page.url()).pathname.split('/').pop();
     await waitFor(mid,'answered');
-    const second=JSON.parse(await page.locator('pre').last().innerText());
+    const second=await page.locator('[data-result]').evaluate(el=>({text:el.textContent,...el.dataset}));
     assert.equal(second.text.trim(),b); assert.equal(second.session,target); assert.notEqual(first.run,second.run);
     await page.goto(base+'/?status=answered');assert.equal(await page.locator('a[href^="/messages/"]').count(),2);
     console.log('Web form answered; journal has exactly two answered messages. Run:',second.run);

@@ -1,71 +1,135 @@
 # Golem Agent Messages
 
-A small self-hosted web/API inbox for one OpenClaw agent. One WSGI process, one SQLite database and a serial dispatcher. A committed insert wakes the dispatcher immediately. A one-second local scan picks up inserts without notification. No OpenClaw cron, public callback, broker or per-message session.
+Личный входящий ящик для агента **Golem Workers**. Один сервис на сервере агента принимает поручения через HTTPS API и веб-панель, сохраняет их в SQLite и запускает **ход OpenClaw в заранее выбранной основной сессии**. Не cron. Не новая сессия на каждое сообщение.
 
-## Install on the agent host
+## Инструкция агенту: установи на своём сервере
 
-Linux, Python 3.11+ with venv and SQLite 3.35+, OpenClaw CLI with `agent --session-key --message-file - --json`, working local Gateway credentials. Use the same non-root service account and environment that can run OpenClaw against the intended Gateway. Give it only the operational tool rights the agent needs. Do not copy a global administrator token into this service.
+**Результат:** владелец видит имя своего агента в шапке и во вкладке браузера, может выдать отдельный API-ключ интеграции и проверить ответ в журнале. Публичный репозиторий не делает публичным ящик: публикация URL — отдельный шаг.
 
-    python3 -m venv .venv
-    .venv/bin/pip install -r requirements.txt
-    .venv/bin/python service.py --state ./state init
-    .venv/bin/python service.py --state ./state serve --session-key agent:main:main --port 8790
+### 1. Проверь окружение и скачай код
 
-Use your agent's actual primary session key. Routing never comes from HTTP. Open the **HTTPS** reverse proxy URL at `/login`; point the proxy at `127.0.0.1:8790`. The app does not listen on a public interface. Do not expose it directly, log request bodies/authorization headers, or disable Secure cookies. Owner passwords are hashed; browser sessions expire after eight hours and are invalidated on restart. The UI displays each API token only upon issuance. Keep state, snapshots and Gateway credentials private.
+Работай под выделенной учётной записью, которой уже разрешён доступ к **твоему** локальному OpenClaw Gateway. Не заимствуй ключи соседнего агента. Нужны Linux, Git, Python 3.11+, venv, SQLite 3.35+ и OpenClaw CLI с параметрами ниже.
 
-For supervised startup use a simple systemd service under your agent account. Example (adjust paths and identity; do not run as root):
-    
-    [Unit]
-    Description=Golem Agent Messages
-    After=network.target
-    [Service]
-    User=golem
-    WorkingDirectory=/opt/golem-agent-messages
-    Environment=PATH=/usr/local/bin:/usr/bin:/bin
-    ExecStart=/opt/golem-agent-messages/.venv/bin/python service.py --state /var/lib/golem-agent-messages serve --session-key agent:main:main
-    StateDirectory=golem-agent-messages
-    StateDirectoryMode=0700
-    Restart=on-failure
-    RestartSec=3
-    TimeoutStopSec=150
-    UMask=0077
-    NoNewPrivileges=yes
-    [Install]
-    WantedBy=multi-user.target
+```bash
+command -v openclaw
+openclaw agent --help        # нужны --session-key, --message-file и --json
+openclaw gateway status
+python3 -c 'import sqlite3,sys; assert sys.version_info >= (3,11) and sqlite3.sqlite_version_info >= (3,35,0)'
 
-Initialize the password in the **same state directory** as the service. Run one inbox per primary session. Check `GET /healthz` for dispatcher/database availability; this does not prove that the model is online.
+APP="$HOME/.local/share/golem-agent-messages"
+CFG="$HOME/.config/golem-agent-messages"
+STATE="$HOME/.local/state/golem-agent-messages"
+umask 077
+mkdir -p "$(dirname "$APP")" "$CFG" "$STATE"
+git clone https://github.com/golem-workers/golem-agent-messages.git "$APP"
+cd "$APP"
+git rev-parse HEAD           # сохрани SHA для воспроизводимости
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m unittest -q
+```
 
-## Send and authorize
+Команды рассчитаны на первую установку, один ящик на агента. Если checkout уже есть — используй его, не клонируй повторно и не затирай локальные изменения. В этом случае поправь пути в unit-файле. При ошибке ensurepip установи пакет venv для своей версии Python штатным способом; не ставь зависимости в системный Python.
 
-Sign in, open **API keys**, enter a name and instruction. A plain-language instruction sends incoming requests to the owner's review queue. Open the message to approve or reject it. For unattended operation list **one exact preauthorized command per line**, prefixed with `allow: `. An explicit `deny: ` line wins; once an allow-list exists all nonmatching commands are rejected. No wildcards, templates, natural-language guessing or shell interpolation. Example:
+### 2. Назови экземпляр, укажи сессию и создай пароль
 
-    allow: Reply with the word PONG.
-    deny: Delete the inbox.
+Скопируй пример **без перезаписи** существующей конфигурации:
 
-Each allow line is an explicit grant to trigger that exact OpenClaw turn with the agent's own permissions. Do not preauthorize privileged or open-ended commands. Use manual review and independent Gateway/tool approval for sensitive actions. A key cannot select another agent, choose tools, authorize itself or alter the destination. Revocation or policy edits invalidate queued messages not yet authorized for dispatch; they cannot cancel an already dispatched operation.
+```bash
+test -e "$CFG/agent.env" || install -m 600 deploy/agent.env.example "$CFG/agent.env"
+```
 
-    curl --fail-with-body --json '{"text":"Reply with the word PONG."}' \
-      -H "Authorization: Bearer $MESSAGES_TOKEN" -H "Idempotency-Key: demo-1" \
-      https://YOUR-HOST/api/messages
+Отредактируй файл. Например, для экземпляра **Axapta2**:
 
-Returns HTTP 202 and an ID after the SQLite commit. Reusing the same key/text returns the same ID; different text returns 409. Limit: 8 KiB text, 60 requests/minute per key, 600/minute globally. Use **Send** to submit an owner message without an API token. Login, review and key-management forms are CSRF protected.
+```dotenv
+GAM_AGENT_NAME="Axapta2"
+GAM_SESSION_KEY="agent:main:main"
+GAM_PORT=8790
+GAM_BIND=127.0.0.1
+```
 
-## Observe and recover
+- **GAM_AGENT_NAME** — видимое имя агента в Golem Workers (1–80 печатных символов). Укажи настоящее имя, а не имя примера. Его видно ещё до входа; не помещай сюда секреты. Без переменной приложение использует имя хоста. Изменения вступают в силу после перезапуска.
+- **GAM_SESSION_KEY** — проверь канонический ключ своей основной сессии по конфигурации OpenClaw. Имя в шапке не выбирает маршрут. Даже если агент называется Axapta2, его локальный ID может быть main.
+- **GAM_PORT / GAM_BIND** — свободный порт и режим привязки. Оставь loopback для первой проверки. Файл читает systemd; для ручного запуска переменные нужно экспортировать явно.
+- **Пароль панели** не является ни токеном платформы, ни API-ключом. Инициализируй только новый STATE:
 
-Inbox filters: status and source (`owner` or `key:N`). Open an ID for the message, applicable instruction, timestamps, reply and run ID. `queued` → `running` → `answered`, `review`, `rejected`, `error` or `unknown`. An agent reply does not certify external side effects. If interrupted after claiming a message, the server marks it unknown rather than risk a second execution. Check the target session before manually resubmitting. Work not yet claimed survives restart.
+```bash
+.venv/bin/python service.py --state "$STATE" init
+# Без терминала: используй предоставленный приватный файл с одной строкой.
+# .venv/bin/python service.py --state "$STATE" init --password-file /private/owner-password
+```
 
-    .venv/bin/python service.py --state ./state backup /secure/path/inbox.bak
-    .venv/bin/python service.py --state ./restored restore /secure/path/inbox.bak
-    .venv/bin/python service.py --state ./restored init
+Файл пароля должен принадлежать пользователю сервиса и быть недоступен группе и остальным (0600). Если агент генерирует пароль, делай это в защищённом временном файле, передавай владельцу только приватно и удаляй временную копию после сохранения в менеджере паролей. Не передавай пароль аргументом команды. В STATE остаётся хеш. Повторный init не заменяет существующий пароль.
 
-Snapshots use SQLite online backup, include key hashes and message history, and never overwrite existing files. Stop the old instance before switching to a restored state. A historical backup may contain now-revoked keys and queued messages already executed since the snapshot: reconcile key revocations and queue state offline before starting dispatch. Protect and encrypt backups; rotate the owner password with the service stopped by moving the old password.hash to protected storage and rerunning init. Server logs do not include message bodies or tokens; the journal intentionally retains submitted content and agent replies. Do not send secrets as messages.
+### 3. Запусти и проверь локально
 
-Run unit/integration checks: `.venv/bin/python -m unittest -v`.
+На сервере с **systemd user manager** есть готовый [unit](deploy/golem-agent-messages.service). До установки проверь, нет ли уже такого сервиса. Существующий unit сначала сравни; не заменяй пользовательские настройки. Убедись, что в PATH сервиса доступен именно твой openclaw и он использует нужный профиль. Не подключай весь файл секретов платформы к приложению.
 
-### Optional live release check
+```bash
+systemctl --user cat golem-agent-messages.service
+# Только при первой установке, если unit не найден:
+mkdir -p "$HOME/.config/systemd/user"
+install -m 644 deploy/golem-agent-messages.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now golem-agent-messages.service
+systemctl --user status golem-agent-messages.service --no-pager
+curl -fsS http://127.0.0.1:8790/healthz   # при другом порте подставь его
+```
 
-With Node 20+, Playwright available to Node and Chrome installed, run the following from the checkout. This creates a disposable installation on a loopback port, sends **two actual, harmless turns** to the named session, verifies the returned unique markers in the web journal, and removes the installation. Do not select a busy production session without approval. Local Chrome treats localhost as trustworthy for this test; deploy behind HTTPS as described above.
+Без systemd user manager используй доступный на сервере супервизор. Вот эквивалентная команда переднего плана для проверки — не запускай её одновременно с unit. Загружай только **свой** доверенный файл конфигурации:
 
-    CHROME_BIN=/usr/bin/google-chrome node checks/release-smoke.cjs agent:main:main
+```bash
+cd "$APP"
+set -a; . "$CFG/agent.env"; set +a
+exec .venv/bin/python service.py --state "$STATE" serve \
+  --session-key "$GAM_SESSION_KEY" --port "$GAM_PORT" --bind "$GAM_BIND"
+```
 
-See [RELEASE-CHECK.md](RELEASE-CHECK.md) for v1.0.0 acceptance evidence.
+Ответ healthz подтверждает работу очереди и SQLite, но не доступ к модели. Не объявляй установку рабочей, пока не выполнен шаг 5.
+
+### 4. При необходимости выдай HTTPS-адрес Golem Workers
+
+Если владелец запросил внешний доступ, используй установленный на **этом агенте** skill **agent-endpoint-publish**. Создавай endpoint только под порт ящика, **не под Gateway, SSH или браузерное управление**.
+
+1. Убедись, что порт приложения изолирован от прямого доступа из интернета (сетевые правила платформы или согласованный firewall). Если не можешь это подтвердить, оставь loopback и не публикуй. Безопасный альтернативный вариант — имеющийся HTTPS-прокси на том же сервере к 127.0.0.1.
+2. Для управляемого endpoint установи в agent.env **GAM_BIND=0.0.0.0**, оставь выделенный порт в диапазоне 1024–65535, перезапусти **только этот сервис**, повтори локальный health-check. Не отключай Secure cookies.
+3. По процедуре skill проверь существующие endpoints, переиспользуй нужный или создай один с targetPort равным GAM_PORT и стабильным ключом идемпотентности. Используй лишь собственный провиженированный доступ агента. Если capability недоступна, сообщи о блокере, а не открывай обходной туннель.
+4. Возьми **endpoint.url из ответа платформы**, не конструируй домен. Проверь снаружи HTTPS /healthz и /login: без пароля журнал и ключи недоступны, имя в шапке и title совпадает с GAM_AGENT_NAME. Отдай владельцу ссылку на /login без секретов. Если публикация не удалась, верни loopback и перезапусти сервис.
+
+Для работы самого ящика **не нужен дополнительный OpenClaw skill**: доставка идёт через локальный CLI. Для агента-отправителя достаточно следующего HTTP-контракта. Если поручения типовые, можно сохранить целевой URL, допустимые команды и имя ссылки на секрет в локальной инструкции; сам токен туда не записывай.
+
+### 5. Проверь первое поручение от начала до конца
+
+В панели открой **API keys**, создай именованный ключ. Для проверки задай *точное* разрешение:
+
+```text
+allow: Reply with the word PONG.
+```
+
+Секрет показывается один раз. Подставь доверенный HTTPS-адрес и получи MESSAGES_TOKEN из приватного хранилища без вывода в чат или логи. Не включай shell tracing.
+
+```bash
+curl --fail-with-body --json '{"text":"Reply with the word PONG."}' \
+  -H "Authorization: Bearer $MESSAGES_TOKEN" -H "Idempotency-Key: install-check-1" \
+  "$ENDPOINT_URL/api/messages"
+```
+
+Ожидай **202 + ID** — это квитанция о приёме, не об исполнении. В журнале дождись статуса answered, ответа PONG и ID вызова. Повтор с тем же ключом и текстом возвращает тот же ID, другой текст под тем же ключом — 409. Отдельно проверь **New message** в веб-панели. Отзови временный ключ. В отчёте владельцу достаточно имени агента, URL, версии/SHA и результата проверки, без паролей и токенов.
+
+## Политики и эксплуатация
+
+- **allow:** разрешает точную команду из списка; **deny:** для точного текста имеет приоритет. Произвольная текстовая политика направляет запрос на ручное рассмотрение. Не давай автоматического разрешения на привилегированные или открытые команды. Права инструментов Gateway действуют независимо.
+- Владелец меняет/отзывает ключ в панели. Уже отправленный ход не отменяется. Очередь последовательная, работа без cron; после перезапуска queued сохраняется, прерванный running становится unknown и не исполняется повторно автоматически. Перед повтором сверь основную сессию.
+- Текст запроса — до 8 КиБ; 60 запросов в минуту на ключ, 600 всего. Журнал намеренно хранит тексты и ответы, поэтому не передавай секреты как сообщения.
+- **Обновление:** сделай backup, проверь чистоту checkout, обнови его через git pull --ff-only или выбери проверенный SHA, обнови зависимости, запусти тесты, перезапусти сервис и перепроверь имя и healthz. Не используй reset --hard и не перезаписывай agent.env.
+- **Резервная копия и восстановление** (цель не должна существовать):
+
+```bash
+.venv/bin/python service.py --state "$STATE" backup /secure/path/inbox.bak
+.venv/bin/python service.py --state /secure/restored restore /secure/path/inbox.bak
+.venv/bin/python service.py --state /secure/restored init
+```
+
+Защити копию: она включает историю и хеши ключей. До запуска восстановленного экземпляра останови старый; сверь отозванные ключи и поручения, уже обработанные после создания копии. Не запускай два ящика для одной основной сессии.
+
+[Дизайн панели](DESIGN.md) · [Результаты приёмки v1.0.0](RELEASE-CHECK.md). Для повторной живой проверки при наличии Node 20+, Playwright и Chrome: CHROME_BIN=/usr/bin/google-chrome node checks/release-smoke.cjs agent:main:main. Тест действительно отправляет два безвредных поручения — укажи согласованную сессию.

@@ -1,15 +1,16 @@
 """Owner UI. A separate high-entropy bearer authenticates each API source."""
+import os
+import socket
 import hashlib
 import hmac
 import secrets
 import threading
 import time
 from datetime import timedelta
-from flask import Flask, abort, redirect, render_template_string as render, request, session
+from flask import Flask, abort, redirect, render_template as render, request, session
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
-CSRF = '<input type="hidden" name="csrf" value="{{ session.csrf }}">'
-FORM = '<form method="post">' + CSRF
 
 
 class Limits:
@@ -41,6 +42,18 @@ def authenticate(store, token):
 
 def create_app(store, password_hash):
     app = Flask(__name__)
+    name = os.environ.get('GAM_AGENT_NAME',socket.gethostname()).strip()
+    if not name or len(name)>80 or not name.isprintable():
+        raise ValueError('GAM_AGENT_NAME must be 1–80 printable characters')
+    app.jinja_env.globals['agent_name'] = name
+
+    @app.errorhandler(HTTPException)
+    def http_error(exc):
+        response = exc.get_response()
+        if not request.path.startswith('/api/') and request.path != '/healthz':
+            response.set_data(render('app.html',view='problem',code=exc.code,problem=exc.name))
+        return response
+
     app.config.update(SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=65536)
@@ -54,7 +67,7 @@ def create_app(store, password_hash):
 
     @app.before_request
     def guard():
-        if request.endpoint is None or request.path.startswith('/api/') or request.path == '/healthz':
+        if request.endpoint in (None,'static') or request.path.startswith('/api/') or request.path == '/healthz':
             return
         if request.endpoint != 'login' and not session.get('owner'):
             if request.endpoint == 'index':
@@ -69,14 +82,14 @@ def create_app(store, password_hash):
     def headers(response):
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
             'Referrer-Policy':'no-referrer','Content-Security-Policy':
-            "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+            "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return response
 
     @app.route('/login',methods=['GET','POST'])
     def login():
         if request.method == 'GET':
             session.setdefault('csrf',secrets.token_urlsafe(24))
-            return render(FORM+'<label>Owner password <input type="password" name="password"></label><button>Sign in</button></form>')
+            return render('app.html',view='login')
         if not limits.allow('login',10):
             abort(429)
         if not check_password_hash(password_hash,request.form.get('password','')):
@@ -95,17 +108,7 @@ def create_app(store, password_hash):
     def keys():
         with store.db() as db:
             rows = db.execute('SELECT id,name,policy,version,active FROM keys ORDER BY id DESC').fetchall()
-        return render("""<h1>API keys</h1><a href="/">Inbox</a>
-        <form method="post" action="/keys">"""+CSRF+"""
-        <label>Name <input name="name" required></label>
-        <label>Allowed instructions <textarea name="policy" required></textarea></label>
-        <button>Create key</button></form>
-        {% for k in rows %}<article><h2>{{ k.name }} (#{{ k.id }})</h2>
-        {% if k.active %}<form method="post" action="/keys/{{ k.id }}/edit">"""+CSRF+"""
-        <textarea name="policy">{{ k.policy }}</textarea><button>Save policy</button></form>
-        <form method="post" action="/keys/{{ k.id }}/revoke">"""+CSRF+"""
-        <button>Revoke</button></form>{% else %}Revoked{% endif %}</article>{% endfor %}
-        <form method="post" action="/logout">"""+CSRF+"<button>Sign out</button></form>",rows=rows)
+        return render('app.html',view='keys',rows=rows)
 
     @app.post('/keys')
     def new_key():
@@ -116,7 +119,7 @@ def create_app(store, password_hash):
         token = 'gam_'+secrets.token_urlsafe(32)
         with store.db() as db:
             db.execute('INSERT INTO keys(name,hash,policy) VALUES(?,?,?)',(name,digest(token),policy))
-        return render('<p>Copy once:</p><code>{{ token }}</code><p><a href="/keys">Keys</a></p>',token=token),201
+        return render('app.html',view='issued',token=token),201
 
     @app.post('/keys/<int:kid>/<action>')
     def change_key(kid,action):
