@@ -61,3 +61,11 @@ Inbox filters: status and source (`owner` or `key:N`). Open an ID for the messag
 Snapshots use SQLite online backup, include key hashes and message history, and never overwrite existing files. Stop the old instance before switching to a restored state. A historical backup may contain now-revoked keys and queued messages already executed since the snapshot: reconcile key revocations and queue state offline before starting dispatch. Protect and encrypt backups; rotate the owner password with the service stopped by moving the old password.hash to protected storage and rerunning init. Server logs do not include message bodies or tokens; the journal intentionally retains submitted content and agent replies. Do not send secrets as messages.
 
 Run unit/integration checks: `.venv/bin/python -m unittest -v`.
+
+### Optional live release check
+
+With Node 20+, Playwright available to Node and Chrome installed, run the following from the checkout. This creates a disposable installation on a loopback port, sends **two actual, harmless turns** to the named session, verifies the returned unique markers in the web journal, and removes the installation. Do not select a busy production session without approval. Local Chrome treats localhost as trustworthy for this test; deploy behind HTTPS as described above.
+
+    CHROME_BIN=/usr/bin/google-chrome node checks/release-smoke.cjs agent:main:main
+
+See [RELEASE-CHECK.md](RELEASE-CHECK.md) for v1.0.0 acceptance evidence.
