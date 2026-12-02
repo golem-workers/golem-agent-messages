@@ -30,7 +30,7 @@ def backup(source, target):
             raise
 
 
-def serve(path, password_hash, key, port):
+def serve(path, password_hash, key, port, bind='127.0.0.1'):
     s = Store(path)
     app = create_app(s,password_hash)
     stop,ready = threading.Event(),threading.Event()
@@ -44,7 +44,7 @@ def serve(path, password_hash, key, port):
                 os._exit(1)
     thread = threading.Thread(target=worker,name='dispatch',daemon=True)
     register(app,s,lambda:thread.is_alive() and ready.is_set() and not stop.is_set())
-    server = create_server(app,host='127.0.0.1',port=port,threads=4,
+    server = create_server(app,host=bind,port=port,threads=4,
                            max_request_body_size=65536,channel_timeout=30)
     def shutdown(*_):
         stop.set()
@@ -70,20 +70,32 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument('--state',default='state')
     cmd = p.add_subparsers(dest='cmd',required=True)
-    cmd.add_parser('init')
+    cmd.add_parser('init').add_argument('--password-file',type=Path,help='Read an owner-only password file instead of prompting')
     for name in ('backup','restore'):
         cmd.add_parser(name).add_argument('file')
     srv = cmd.add_parser('serve')
     srv.add_argument('--session-key',required=True)
     srv.add_argument('--port',type=int,default=8790)
+    srv.add_argument('--bind',choices=('127.0.0.1','0.0.0.0'),default='127.0.0.1',
+                     help='Use 0.0.0.0 only on an isolated Golem Workers endpoint target')
     args = p.parse_args()
     state = Path(args.state)
     state.mkdir(mode=0o700,parents=True,exist_ok=True)
     db,pw = state/'inbox.sqlite',state/'password.hash'
     if args.cmd=='init':
-        password = getpass.getpass('New owner password (16+ characters): ')
-        if len(password)<16 or password!=getpass.getpass('Confirm: '):
-            p.error('Passwords must match and contain at least 16 characters')
+        if args.password_file is not None:
+            import stat
+            with args.password_file.open() as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_mode & 0o077:
+                    p.error('Password file must be a regular file owned by this user with mode 0600 or stricter')
+                password = f.read(1025).rstrip('\r\n')
+            if not 16<=len(password)<=1024 or not password.isprintable():
+                p.error('Expected one printable password (16–1024 characters)')
+        else:
+            password = getpass.getpass('New owner password (16+ characters): ')
+            if len(password)<16 or password!=getpass.getpass('Confirm: '):
+                p.error('Passwords must match and contain at least 16 characters')
         with pw.open('x') as out:
             out.write(generate_password_hash(password))
     elif args.cmd=='backup':
@@ -91,7 +103,7 @@ def main():
     elif args.cmd=='restore':
         backup(args.file,db)
     else:
-        serve(db,pw.read_text().strip(),args.session_key,args.port)
+        serve(db,pw.read_text().strip(),args.session_key,args.port,args.bind)
 
 
 if __name__=='__main__':

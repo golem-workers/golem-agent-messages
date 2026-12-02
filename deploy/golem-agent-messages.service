@@ -1,0 +1,18 @@
+[Unit]
+Description=Golem Workers agent message inbox
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/golem-agent-messages
+EnvironmentFile=%h/.config/golem-agent-messages/agent.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/share/golem-agent-messages/.venv/bin/python service.py --state %h/.local/state/golem-agent-messages serve --session-key ${GAM_SESSION_KEY} --port ${GAM_PORT} --bind ${GAM_BIND}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=150
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

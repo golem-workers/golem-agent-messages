@@ -1,4 +1,6 @@
 """Owner UI. A separate high-entropy bearer authenticates each API source."""
+import os
+import socket
 import hashlib
 import hmac
 import secrets
@@ -6,6 +8,7 @@ import threading
 import time
 from datetime import timedelta
 from flask import Flask, abort, redirect, render_template as render, request, session
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash
 
 
@@ -39,6 +42,18 @@ def authenticate(store, token):
 
 def create_app(store, password_hash):
     app = Flask(__name__)
+    name = os.environ.get('GAM_AGENT_NAME',socket.gethostname()).strip()
+    if not name or len(name)>80 or not name.isprintable():
+        raise ValueError('GAM_AGENT_NAME must be 1–80 printable characters')
+    app.jinja_env.globals['agent_name'] = name
+
+    @app.errorhandler(HTTPException)
+    def http_error(exc):
+        response = exc.get_response()
+        if not request.path.startswith('/api/') and request.path != '/healthz':
+            response.set_data(render('app.html',view='problem',code=exc.code,problem=exc.name))
+        return response
+
     app.config.update(SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                       PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=65536)
