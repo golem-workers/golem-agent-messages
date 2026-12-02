@@ -132,4 +132,7 @@ def create_app(store, password_hash):
                 abort(404)
         return redirect('/keys')
 
+    from intake import register
+    register(app,store)
+
     return app
