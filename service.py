@@ -1,0 +1,98 @@
+"""Management and loopback WSGI server for Golem Agent Messages."""
+import argparse
+import getpass
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import threading
+from waitress import create_server
+from werkzeug.security import generate_password_hash
+from dispatch import handler
+from inbox import Store
+from journal import register
+from panel import create_app
+
+
+def backup(source, target):
+    # Exclusive creation; neither backup nor restore overwrites an existing DB.
+    uri = Path(source).resolve().as_uri()+'?mode=ro'
+    with sqlite3.connect(uri,uri=True) as src:
+        with open(target,'xb'):
+            pass
+        try:
+            with sqlite3.connect(target) as dst:
+                src.backup(dst)
+                if dst.execute('PRAGMA integrity_check').fetchone()[0]!='ok':
+                    raise RuntimeError('Snapshot integrity check failed')
+        except BaseException:
+            Path(target).unlink(missing_ok=True)
+            raise
+
+
+def serve(path, password_hash, key, port):
+    s = Store(path)
+    app = create_app(s,password_hash)
+    stop,ready = threading.Event(),threading.Event()
+    work = handler(s,key)
+    def worker():
+        try:
+            s.run(work,stop,ready)
+        finally:
+            if ready.is_set() and not stop.is_set():
+                # Fail closed. Supervisor can restart; ambiguous turn stays unknown.
+                os._exit(1)
+    thread = threading.Thread(target=worker,name='dispatch',daemon=True)
+    register(app,s,lambda:thread.is_alive() and ready.is_set() and not stop.is_set())
+    server = create_server(app,host='127.0.0.1',port=port,threads=4,
+                           max_request_body_size=65536,channel_timeout=30)
+    def shutdown(*_):
+        stop.set()
+        s.wake.set()
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM,shutdown)
+    try:
+        thread.start()
+        if not ready.wait(5):
+            raise RuntimeError('Worker unavailable; check database and single-instance lock')
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop.set()
+        s.wake.set()
+        server.close()
+        thread.join(timeout=145)
+
+
+def main():
+    os.umask(0o077)
+    p = argparse.ArgumentParser()
+    p.add_argument('--state',default='state')
+    cmd = p.add_subparsers(dest='cmd',required=True)
+    cmd.add_parser('init')
+    for name in ('backup','restore'):
+        cmd.add_parser(name).add_argument('file')
+    srv = cmd.add_parser('serve')
+    srv.add_argument('--session-key',required=True)
+    srv.add_argument('--port',type=int,default=8790)
+    args = p.parse_args()
+    state = Path(args.state)
+    state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    db,pw = state/'inbox.sqlite',state/'password.hash'
+    if args.cmd=='init':
+        password = getpass.getpass('New owner password (16+ characters): ')
+        if len(password)<16 or password!=getpass.getpass('Confirm: '):
+            p.error('Passwords must match and contain at least 16 characters')
+        with pw.open('x') as out:
+            out.write(generate_password_hash(password))
+    elif args.cmd=='backup':
+        backup(db,args.file)
+    elif args.cmd=='restore':
+        backup(args.file,db)
+    else:
+        serve(db,pw.read_text().strip(),args.session_key,args.port)
+
+
+if __name__=='__main__':
+    main()
