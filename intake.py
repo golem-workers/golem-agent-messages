@@ -17,7 +17,10 @@ def register(app,store):
         if not limits.allow('api-total',600):
             abort(429)
         auth = request.headers.get('Authorization','')
-        key = authenticate(store,auth[7:]) if auth.startswith('Bearer ') else None
+        # Managed HTTPS may remove Authorization; the same scoped key is still required.
+        alt = request.headers.get('X-GAM-Token', '')
+        token = auth[7:] if auth.startswith('Bearer ') else alt if not auth else ''
+        key = authenticate(store, token) if not (alt and auth and alt != token) else None
         if key is None:
             abort(401)
         if not limits.allow(('key',key['id']),60):
