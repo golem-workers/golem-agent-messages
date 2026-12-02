@@ -54,9 +54,16 @@ def create_app(store, password_hash):
             response.set_data(render('app.html',view='problem',code=exc.code,problem=exc.name))
         return response
 
-    app.config.update(SECRET_KEY=secrets.token_bytes(32), SESSION_COOKIE_SECURE=True,
+    with store.db() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS ui_signer (id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL)")
+        db.execute("INSERT OR IGNORE INTO ui_signer VALUES(1,?)", (secrets.token_bytes(32),))
+        seed = db.execute("SELECT seed FROM ui_signer WHERE id=1").fetchone()[0]
+        db.execute("CREATE TABLE IF NOT EXISTS owner_sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+    signing_key = hmac.digest(seed, password_hash.encode(), "sha256")
+    app.config.update(SECRET_KEY=signing_key, SESSION_COOKIE_SECURE=True,
+                      SESSION_COOKIE_NAME="gam_"+hashlib.sha256(seed).hexdigest()[:16],
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
-                      PERMANENT_SESSION_LIFETIME=timedelta(hours=8), MAX_CONTENT_LENGTH=65536)
+                      PERMANENT_SESSION_LIFETIME=timedelta(days=30), SESSION_REFRESH_EACH_REQUEST=False, MAX_CONTENT_LENGTH=65536)
     limits = Limits()
     app.extensions['limits'] = limits
     with store.db() as db:
@@ -69,6 +76,12 @@ def create_app(store, password_hash):
     def guard():
         if request.endpoint in (None,'static') or request.path.startswith('/api/') or request.path == '/healthz':
             return
+        if session.get('owner'):
+            with store.db() as db:
+                valid = db.execute("SELECT 1 FROM owner_sessions WHERE hash=? AND expires>?",
+                                   (digest(session.get('sid','')), int(time.time()))).fetchone()
+            if not valid:
+                session.clear()
         if request.endpoint != 'login' and not session.get('owner'):
             if request.endpoint == 'index':
                 return redirect('/login')
@@ -82,12 +95,14 @@ def create_app(store, password_hash):
     def headers(response):
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
             'Referrer-Policy':'no-referrer','Content-Security-Policy':
-            "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
         return response
 
     @app.route('/login',methods=['GET','POST'])
     def login():
         if request.method == 'GET':
+            if session.get('owner'):
+                return redirect('/')
             session.setdefault('csrf',secrets.token_urlsafe(24))
             return render('app.html',view='login')
         if not limits.allow('login',10):
@@ -95,12 +110,20 @@ def create_app(store, password_hash):
         if not check_password_hash(password_hash,request.form.get('password','')):
             abort(401)
         session.clear()
-        session.update(owner=True,csrf=secrets.token_urlsafe(24))
+        sid = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with store.db() as db:
+            db.execute("DELETE FROM owner_sessions WHERE expires<=?", (now,))
+            db.execute("INSERT INTO owner_sessions VALUES(?,?)",
+                       (digest(sid), now + int(app.permanent_session_lifetime.total_seconds())))
+        session.update(owner=True,csrf=secrets.token_urlsafe(24),sid=sid)
         session.permanent = True
         return redirect('/keys')
 
     @app.post('/logout')
     def logout():
+        with store.db() as db:
+            db.execute("DELETE FROM owner_sessions WHERE hash=?", (digest(session['sid']),))
         session.clear()
         return redirect('/login')
 
