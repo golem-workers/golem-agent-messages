@@ -67,7 +67,7 @@ class Store:
             ) RETURNING *""", (time.time(),)).fetchone()
 
     def finish(self, mid, status, result):
-        assert status in ('answered','review','rejected','error','unknown')
+        assert status in ('delivered','answered','review','rejected','error','unknown')
         with self.db() as db:
             db.execute("UPDATE messages SET status=?,result=?,updated=? WHERE id=? AND status='running'",
                        (status, json.dumps(result, ensure_ascii=False), time.time(), mid))

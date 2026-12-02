@@ -37,3 +37,16 @@ class DispatchTest(Fixture):
         r = self.c.post('/messages/'+mid+'/approve',data={'csrf':self.csrf})
         self.assertEqual(r.status_code,303)
         self.assertEqual(self.s.claim()['approved'],1)
+
+    def test_freeform_telegram_delivery_without_agent_turn(self):
+        self.key('support')
+        mid = self.s.enqueue('key:1','hello','support',1)
+        with patch.dict('os.environ',GAM_TELEGRAM_CHAT_ID='-1001'):
+            run = handler(self.s,'agent:main:main')
+        with patch('dispatch.subprocess.run') as cli:
+            cli.return_value = subprocess.CompletedProcess([],0,json.dumps({
+                'payload':{'ok':True,'chatId':'-1001','messageId':42}}),'')
+            self.s.finish(mid,*run(dict(self.s.claim())))
+            self.assertEqual(self.s.get(mid)['status'],'delivered')
+            self.assertEqual(cli.call_count,1)
+            self.assertEqual(cli.call_args.args[0][1:3],['message','send'])

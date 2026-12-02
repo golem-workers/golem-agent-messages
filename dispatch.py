@@ -1,4 +1,5 @@
 """One fixed destination. Only owner-authored exact commands run unattended."""
+import os
 import json
 import re
 import subprocess
@@ -7,6 +8,28 @@ import subprocess
 def handler(store, session_key, binary='openclaw', timeout=120):
     if not re.fullmatch(r'agent:[a-z0-9_-]+:[a-zA-Z0-9_:-]+',session_key):
         raise ValueError('Set a full, fixed primary session key')
+
+    chat = os.environ.get('GAM_TELEGRAM_CHAT_ID', '')
+    if chat and not re.fullmatch(r'-[1-9][0-9]+', chat):
+        raise ValueError('Set the receiving agent Telegram group ID')
+
+    def notify(row, sender):
+        text = f"Сообщение от {sender} · {row['id']}\n\n{row['text']}"
+        args = [binary,'message','send','--channel','telegram','--account','default',
+                '--target',chat,'--message',text,'--json']
+        try:
+            p = subprocess.run(args,capture_output=True,encoding='utf-8',timeout=60)
+            if p.returncode == 0:
+                data = json.loads(p.stdout)
+                receipt = data.get('payload',data)
+                receipt = receipt.get('result', receipt)
+                if (receipt.get('ok') is not False and str(receipt.get('chatId')) == chat
+                        and str(receipt.get('messageId','')).isdigit()):
+                    return 'delivered', {'chat':chat,'messageId':str(receipt['messageId']),
+                                         'text':'Telegram: '+str(receipt['messageId'])}
+        except (OSError,ValueError,TypeError,AttributeError,subprocess.TimeoutExpired):
+            pass
+        return 'unknown','Telegram delivery not confirmed; inspect chat before resubmitting'
 
     def dispatch(row):
         command = row['text']
@@ -22,6 +45,12 @@ def handler(store, session_key, binary='openclaw', timeout=120):
             allowed = [x[7:] for x in lines if x.startswith('allow: ')]
             if command in denied:
                 return 'rejected','Denied by key policy'
+            if chat:
+                if allowed and command not in allowed:
+                    return 'rejected','Not on exact allow list'
+                status, receipt = notify(row,key['name'])
+                if status != 'delivered' or command not in allowed:
+                    return status, receipt
             if not row.get('approved',0):
                 if command not in allowed:
                     return ('rejected','Not on exact allow list') if allowed else ('review','Owner decision required')
@@ -29,6 +58,9 @@ def handler(store, session_key, binary='openclaw', timeout=120):
                 command = allowed[allowed.index(command)]
         args = [binary,'agent','--session-key',session_key,'--message-file','-',
                 '--json','--timeout',str(timeout)]
+        if chat and row['source'] != 'owner':
+            args[3] = ':'.join(session_key.split(':')[:2])+':telegram:group:'+chat
+            args.extend(['--deliver','--reply-channel','telegram','--reply-to',chat,'--reply-account','default'])
         try:
             p = subprocess.run(args,input=command,encoding='utf-8',capture_output=True,timeout=timeout+20)
         except FileNotFoundError:
@@ -48,7 +80,7 @@ def handler(store, session_key, binary='openclaw', timeout=120):
             reply = '\n'.join(item['text'] for item in payloads if isinstance(item.get('text'),str))
             if not reply.strip():
                 raise ValueError()
-            return 'answered',{'session':session_key,'run':data.get('runId'),'text':reply[:32000]}
+            return 'answered',{'session':args[3],'run':data.get('runId'),'text':reply[:32000]}
         except (KeyError,ValueError,TypeError):
             return 'unknown','No confirmed agent response; inspect session before resubmitting'
     return dispatch

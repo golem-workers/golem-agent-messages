@@ -1,4 +1,5 @@
 const russian = {
+  "Delivered": "Доставлено в Telegram",
   "Interrupted; verify session before resubmitting.": "Обработка прервана. Перед повторной отправкой проверьте сессию.",
   "Message inbox": "Входящие сообщения",
   "Message details": "Карточка сообщения",
