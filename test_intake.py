@@ -27,3 +27,14 @@ class IntakeTest(Fixture):
             self.c.post('/api/messages',json={'text':''},headers=h)
         self.assertEqual(self.c.post('/api/messages',json={'text':'hi'},headers=h).status_code,429)
         self.assertIsNone(self.s.claim())
+
+    def test_proxy_header_uses_same_key_and_rejects_conflict(self):
+        token = self.key()
+        def send(**headers):
+            return self.c.post('/api/messages', json={'text':'proxy check'}, headers=headers)
+        self.assertEqual(send(**{'X-GAM-Token':'invalid'}).status_code,401)
+        self.assertEqual(send(**{'X-GAM-Token':token, 'Authorization':'Bearer other'}).status_code,401)
+        self.assertEqual(send(**{'X-GAM-Token':'other', 'Authorization':'Bearer '+token}).status_code,401)
+        self.assertIsNone(self.s.claim())
+        self.assertEqual(send(**{'X-GAM-Token':token}).status_code,202)
+        self.assertEqual(self.s.claim()['source'],'key:1')

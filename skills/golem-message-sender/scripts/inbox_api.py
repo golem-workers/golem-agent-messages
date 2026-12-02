@@ -21,8 +21,24 @@ def main():
             or base.path not in ('', '/') or base.query or base.fragment
             or not (secure or base.scheme == 'http' and base.hostname in ('127.0.0.1', '::1'))):
         parser.error('ENDPOINT_URL must be a trusted HTTPS origin (HTTP only on literal loopback)')
-    conn = (http.client.HTTPSConnection if secure else http.client.HTTPConnection)(
-        base.hostname, base.port, timeout=15)
+    from urllib.request import build_opener, HTTPRedirectHandler, Request
+    from urllib.error import HTTPError
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args):
+            return None
+    class Transport:
+        def request(self, method, path, body=None, headers=None):
+            req = Request(base.geturl().rstrip('/')+path, body, headers or {}, method=method)
+            try:
+                self.response = build_opener(NoRedirect()).open(req, timeout=15)
+            except HTTPError as exc:
+                self.response = exc
+        def getresponse(self):
+            return self.response
+        def close(self):
+            if hasattr(self, 'response'):
+                self.response.close()
+    conn = Transport()
     try:
         if args.command == 'health':
             conn.request('GET', '/healthz')
@@ -39,7 +55,7 @@ def main():
             if not message.strip() or any(ord(c) < 32 and c not in '\n\t' for c in message):
                 parser.error('Empty message or unsupported control character')
             conn.request('POST', '/api/messages', json.dumps({'text': message}).encode(),
-                         {'Authorization': 'Bearer '+token, 'Content-Type': 'application/json',
+                         {'X-GAM-Token': token, 'Content-Type': 'application/json',
                           'Idempotency-Key': args.request_id})
         r = conn.getresponse()
         if r.status != (200 if args.command == 'health' else 202):

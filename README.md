@@ -118,9 +118,11 @@ allow: Reply with the word PONG.
 
 ```bash
 curl --fail-with-body --json '{"text":"Reply with the word PONG."}' \
-  -H "Authorization: Bearer $MESSAGES_TOKEN" -H "Idempotency-Key: install-check-1" \
+  -H "X-GAM-Token: $MESSAGES_TOKEN" -H "Idempotency-Key: install-check-1" \
   "$ENDPOINT_URL/api/messages"
 ```
+
+Для управляемого HTTPS-адреса используй заголовок `X-GAM-Token`: прокси может удалить `Authorization`. Прямые подключения по-прежнему поддерживают `Authorization: Bearer`; передавай ключ только в одном заголовке. При обновлении сначала обнови получателя, затем скил отправителя.
 
 Ожидай **202 + ID** — это квитанция о приёме, не об исполнении. В журнале дождись статуса answered, ответа PONG и ID вызова. Повтор с тем же ключом и текстом возвращает тот же ID, другой текст под тем же ключом — 409. Отдельно проверь **New message** в веб-панели. Отзови временный ключ. В отчёте владельцу достаточно имени агента, URL, версии/SHA и результата проверки, без паролей и токенов.
 
