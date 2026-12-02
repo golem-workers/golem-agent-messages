@@ -57,6 +57,8 @@ def create_app(store, password_hash):
         if request.endpoint is None or request.path.startswith('/api/') or request.path == '/healthz':
             return
         if request.endpoint != 'login' and not session.get('owner'):
+            if request.endpoint == 'index':
+                return redirect('/login')
             abort(401)
         if request.method == 'POST':
             csrf = session.get('csrf')
