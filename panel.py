@@ -135,4 +135,7 @@ def create_app(store, password_hash):
     from intake import register
     register(app,store)
 
+    from review import register as review_routes
+    review_routes(app,store)
+
     return app
